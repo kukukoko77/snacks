@@ -1,0 +1,653 @@
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getFirestore, collection, addDoc, query, orderBy, 
+  onSnapshot, doc, updateDoc, Timestamp, where, getDoc, setDoc 
+} from 'firebase/firestore';
+import { 
+  getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken 
+} from 'firebase/auth';
+import { 
+  ChevronRight, Plus, Minus, CheckCircle, Clock, 
+  XCircle, ChefHat, Truck, RefreshCw, Lock, 
+  QrCode, LayoutDashboard, UtensilsCrossed, LogOut, Home, AlertTriangle, Calendar, Moon, Sun, KeyRound, ArrowLeft, ShoppingBag, X
+} from 'lucide-react';
+
+// --- Firebase Configuration ---
+let firebaseConfig = {};
+try {
+  firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+} catch (e) {
+  console.error("Firebase config error", e);
+}
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+// --- Theme & Styles (Light Mode) ---
+const THEME = {
+  primary: 'bg-[#1A4D2E]',       // Brand Dark Green
+  primaryText: 'text-[#1A4D2E]',
+  secondary: 'bg-[#D4AF37]',     // Brand Gold
+  secondaryText: 'text-[#D4AF37]',
+  bgMain: 'bg-[#F3F4F6]',        // Light Gray Background
+  bgCard: 'bg-white',            // White Cards
+  textMain: 'text-gray-800',     // Dark Gray Text
+  textSub: 'text-gray-500',      // Light Gray Text
+  border: 'border-gray-200',
+};
+
+// Updated Variants
+const NOODLE_VARIANTS_A = ['鮮蝦魚板 (Shrimp)', '京燉排骨 (Pork Ribs)']; // For Combo B
+const NOODLE_VARIANTS_D = [
+  '來一客-鮮蝦魚板 (Shrimp) $50', 
+  '來一客-京燉排骨 (Pork Ribs) $50', 
+  '統一肉燥麵 (Minced Pork) $55',
+  '隨緣麻辣燙 (Spicy Pot - Vegan) $50 限量供應 售完為止 (Limited Supply)'
+]; 
+const DRINK_VARIANTS = ['可爾必思 (Calpis)', '梅酒 (Plum Wine)'];
+
+// --- Data ---
+const MENU_ITEMS = [
+  {
+    id: 'A',
+    name: 'A 組合｜台味經典組\n(Set A: Classic Taiwan)',
+    desc: '統一肉燥麵 ×1＋蚵仔煎洋芋片隨手包×1\n(Minced Pork Noodles + Oyster Omelet Chips)',
+    price: 69, 
+    tagline: '最熟悉的台味，最暖心的宵夜。\nComfort food for the soul.',
+    hasVariants: false,
+    variants: []
+  },
+  {
+    id: 'B',
+    name: 'B 組合｜微微醉飽組\n(Set B: Tipsy & Full)',
+    desc: '來一客杯麵＋三得利微醉白沙瓦350ml×1\n(Cup Noodle + Suntory Horoyoi)',
+    price: 79,
+    tagline: '鹹甜微醺，送自己一場好夢。\nA sweet dream with a little booze.',
+    hasVariants: true,
+    variants: NOODLE_VARIANTS_A,
+    warning: '警語：禁止酒駕，未滿18歲者，禁止飲酒。\nWarning: Do not drink and drive. Under 18 prohibited.'
+  },
+  {
+    id: 'C',
+    name: 'C 組合｜甜蜜放縱組\n(Set C: Sweet Indulgence)',
+    desc: '義美巧克力小泡芙隨手包 ×1 ＋ 三得利梅酒 350ml ×1\n(Choco Puff + Suntory Umeshu)',
+    price: 89,
+    tagline: '偶像同款的好滋味，最甜蜜的晚安吻。\nCelebrity\'s favorite sweet night kiss.',
+    hasVariants: false,
+    variants: [],
+    warning: '警語：禁止酒駕，未滿18歲者，禁止飲酒。\nWarning: Do not drink and drive. Under 18 prohibited.'
+  },
+  {
+    id: 'D',
+    name: '泡麵單點\n(Instant Noodles)', 
+    desc: '多種口味任君挑選\nVarious flavors available',
+    price: 50, // Base price, actual price derived from variant
+    tagline: '',
+    hasVariants: true,
+    variants: NOODLE_VARIANTS_D 
+  },
+  {
+    id: 'E',
+    name: '三得利微醉系列（單點）\n(Suntory Horoyoi)',
+    desc: '三得利微醉 350ml\n(Suntory Horoyoi 350ml)',
+    price: 55,
+    tagline: '享受專屬的微醺時光。\nEnjoy your personal tipsy time.',
+    hasVariants: true,
+    variants: DRINK_VARIANTS,
+    warning: '警語：禁止酒駕，未滿18歲者，禁止飲酒。\nWarning: Do not drink and drive. Under 18 prohibited.'
+  }
+];
+
+// --- Helper Functions ---
+const formatCurrency = (amount) => `NT$${amount}`;
+
+// Robust regex to find price anywhere in the string
+const getPriceFromVariant = (variantStr) => {
+  if (!variantStr || typeof variantStr !== 'string') return null;
+  const match = variantStr.match(/\$(\d+)/);
+  return match ? parseInt(match[1], 10) : null;
+};
+
+const getStatusColor = (status) => {
+  switch (status) {
+    case 'new': return 'bg-red-100 text-red-700 border border-red-200';
+    case 'processing': return 'bg-blue-100 text-blue-700 border border-blue-200';
+    case 'delivered': return 'bg-green-100 text-green-700 border border-green-200';
+    case 'cancelled': return 'bg-gray-100 text-gray-500 border border-gray-200';
+    default: return 'bg-gray-100';
+  }
+};
+
+const getStatusLabel = (status) => {
+  switch (status) {
+    case 'new': return '新訂單';
+    case 'processing': return '製作中';
+    case 'delivered': return '已送達';
+    case 'cancelled': return '已取消';
+    default: return status;
+  }
+};
+
+const playNotificationSound = () => {
+  try {
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) return;
+    const ctx = new AudioContext();
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, t);
+    osc.frequency.exponentialRampToValueAtTime(440, t + 0.5);
+    gain.gain.setValueAtTime(0.1, t);
+    gain.gain.exponentialRampToValueAtTime(0.00001, t + 1);
+    osc.start(t);
+    osc.stop(t + 1);
+  } catch (e) {
+    console.error("Audio play failed", e);
+  }
+};
+
+// --- Components ---
+
+// 1. GUEST VIEW
+const GuestView = ({ userId, onExitDemo }) => {
+  const [step, setStep] = useState(1);
+  const [cart, setCart] = useState(() => {
+    const initialCart = {};
+    MENU_ITEMS.forEach(item => {
+      initialCart[item.id] = { count: 0, variant: item.hasVariants ? item.variants[0] : null };
+    });
+    return initialCart;
+  });
+  const [info, setInfo] = useState({ roomNumber: '', cutlery: 'needed', note: '' });
+  const [lastOrderTotal, setLastOrderTotal] = useState(0);
+  const [operatingStatus, setOperatingStatus] = useState('open'); 
+
+  useEffect(() => {
+    const checkTime = () => {
+      const now = new Date();
+      const h = now.getHours();
+      // Open between 20:00 (8 PM) and 02:00 (2 AM)
+      if (h >= 20 || h < 2) {
+        setOperatingStatus('open');
+      } else if (h >= 2 && h < 12) {
+        setOperatingStatus('closed_late');
+      } else {
+        setOperatingStatus('coming_soon');
+      }
+    };
+    checkTime();
+    const timer = setInterval(checkTime, 60000); 
+    return () => clearInterval(timer);
+  }, []);
+
+  const updateQuantity = (itemId, delta) => {
+    setCart(prev => {
+      const current = prev[itemId]?.count || 0;
+      const newCount = Math.max(0, Math.min(5, current + delta));
+      return { ...prev, [itemId]: { ...prev[itemId], count: newCount } };
+    });
+  };
+
+  const updateVariant = (itemId, variant) => {
+    setCart(prev => ({ ...prev, [itemId]: { ...prev[itemId], variant } }));
+  };
+
+  const calculateTotal = () => {
+    return MENU_ITEMS.reduce((sum, item) => {
+      const count = cart[item.id]?.count || 0;
+      if (count === 0) return sum;
+      const variantStr = cart[item.id]?.variant;
+      const variantPrice = getPriceFromVariant(variantStr);
+      const finalPrice = variantPrice !== null ? variantPrice : item.price;
+      return sum + (finalPrice * count);
+    }, 0);
+  };
+
+  const handleNextStep = () => {
+    if (step === 1 && calculateTotal() === 0) return alert("請先選擇至少一項商品 (Please select at least one item)");
+    if (step === 2 && !info.roomNumber.trim()) return alert("請填寫房號 (Please enter room number)");
+    setStep(prev => prev + 1);
+  };
+
+  const handleSubmitOrder = async () => {
+    try {
+      const orderItems = MENU_ITEMS.filter(item => cart[item.id].count > 0).map(item => {
+        const variantStr = cart[item.id].variant;
+        const variantPrice = getPriceFromVariant(variantStr);
+        const finalPrice = variantPrice !== null ? variantPrice : item.price;
+        return {
+          id: item.id,
+          name: item.name,
+          price: finalPrice, 
+          count: cart[item.id].count,
+          variant: variantStr,
+          subtotal: finalPrice * cart[item.id].count
+        };
+      });
+      const total = calculateTotal();
+      await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'orders'), {
+        userId,
+        roomNumber: info.roomNumber,
+        cutlery: info.cutlery,
+        note: info.note,
+        items: orderItems,
+        totalAmount: total,
+        status: 'new',
+        createdAt: Timestamp.now()
+      });
+      setLastOrderTotal(total);
+      setStep(4);
+    } catch (error) {
+      console.error(error);
+      alert("訂單送出失敗 (Submission Failed)");
+    }
+  };
+
+  const resetOrder = () => {
+    setStep(1);
+    setInfo({ roomNumber: '', cutlery: 'needed', note: '' });
+    const initialCart = {};
+    MENU_ITEMS.forEach(item => initialCart[item.id] = { count: 0, variant: item.hasVariants ? item.variants[0] : null });
+    setCart(initialCart);
+  };
+
+  if (operatingStatus !== 'open') {
+    return (
+      <div className={`min-h-screen ${THEME.primary} flex flex-col items-center justify-center p-8 text-center relative`}>
+        <button onClick={onExitDemo} className="absolute left-4 top-4 text-[10px] text-white/30 border border-white/20 px-2 py-1 rounded hover:bg-white/10 hover:text-white">(測試用) 結束模擬</button>
+        <button onClick={() => setOperatingStatus('open')} className="absolute right-4 top-4 text-[10px] text-[#D4AF37]/50 border border-[#D4AF37]/20 px-2 py-1 rounded hover:bg-[#D4AF37]/10 hover:text-[#D4AF37]">(測試用) 強制開啟菜單</button>
+        <div className="bg-white/10 backdrop-blur-md p-8 rounded-2xl border border-[#D4AF37]/30 shadow-2xl max-w-sm w-full">
+          {operatingStatus === 'coming_soon' ? (
+            <>
+              <div className="w-20 h-20 bg-[#D4AF37] rounded-full flex items-center justify-center mx-auto mb-6 shadow-lg animate-pulse"><Clock size={40} className="text-[#1A4D2E]" /></div>
+              <h2 className="text-2xl font-bold text-[#D4AF37] mb-4">深夜療癒即將開啟！<br/><span className="text-base text-white/80 font-normal">Late Night Snacks Coming Soon</span></h2>
+              <p className="text-white/90 text-lg leading-relaxed">20:00 準時開賣<br/>敬請期待<br/><span className="text-sm opacity-80">Open at 20:00</span></p>
+            </>
+          ) : (
+            <>
+              <div className="w-20 h-20 bg-[#1A4D2E] border-2 border-[#D4AF37] rounded-full flex items-center justify-center mx-auto mb-6 shadow-lg"><Moon size={40} className="text-[#D4AF37]" /></div>
+              <h2 className="text-2xl font-bold text-[#D4AF37] mb-4">今日已送餐完畢<br/><span className="text-base text-white/80 font-normal">Service Closed Today</span></h2>
+              <p className="text-white/90 text-lg leading-relaxed">祝您好眠<br/>明天見！<br/><span className="text-sm opacity-80">Good Night!</span></p>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (step === 1) return (
+    <div className={`min-h-screen ${THEME.bgMain} ${THEME.textMain} pb-24 font-sans`}>
+      <header className={`${THEME.primary} p-4 shadow-md sticky top-0 z-10 flex items-center justify-center relative`}>
+        <button onClick={onExitDemo} className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] text-white/50 border border-white/30 px-2 py-1 rounded hover:bg-white/10 hover:text-white">結束模擬</button>
+        <div className="text-center">
+          <h1 className="text-xl font-bold text-[#D4AF37] tracking-wide">宵夜加購點餐<br/><span className="text-sm font-normal text-white/80">Room Service Menu</span></h1>
+          <p className="text-xs text-green-50/80 mt-1 flex items-center justify-center gap-1"><Clock size={10} /> Order Time: 20:00 - 02:00</p>
+        </div>
+      </header>
+      <div className="p-4 space-y-4">
+        {MENU_ITEMS.map(item => {
+          const currentVariant = cart[item.id]?.variant;
+          const dynamicPrice = getPriceFromVariant(currentVariant) || item.price;
+          return (
+            <div key={item.id} className={`${THEME.bgCard} rounded-lg p-4 shadow-sm border ${THEME.border} flex flex-col gap-3`}>
+               <div className="flex justify-between items-start">
+                 <div className="flex-1">
+                   <h3 className="text-lg font-bold text-gray-900 whitespace-pre-line">{item.name}</h3>
+                   <p className="text-sm text-gray-500 mt-1 whitespace-pre-line">{item.desc}</p>
+                   <p className="text-xs text-[#D4AF37] mt-1 font-medium whitespace-pre-line">{item.tagline}</p>
+                   {item.warning && <p className="text-[10px] text-red-600 bg-red-50 border border-red-100 p-1.5 rounded mt-2 flex items-start gap-1 whitespace-pre-line"><AlertTriangle size={12} className="shrink-0 mt-0.5" />{item.warning}</p>}
+                 </div>
+                 <div className="text-lg font-bold text-[#1A4D2E] ml-2 shrink-0">{formatCurrency(dynamicPrice)}</div>
+               </div>
+               <div className="flex justify-between items-end pt-2 border-t border-gray-100 mt-1">
+                  <div className="flex-1 mr-4">
+                    {item.hasVariants ? (
+                      <select value={cart[item.id]?.variant} onChange={(e) => updateVariant(item.id, e.target.value)} className="w-full bg-gray-50 border border-gray-300 text-sm text-gray-700 rounded px-2 py-1.5 focus:border-[#1A4D2E] outline-none">
+                        {item.variants.map(v => <option key={v} value={v}>{v}</option>)}
+                      </select>
+                    ) : <div className="h-8"></div>}
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <button onClick={() => updateQuantity(item.id, -1)} disabled={cart[item.id]?.count === 0} className={`w-8 h-8 flex items-center justify-center rounded-full border ${cart[item.id]?.count === 0 ? 'border-gray-200 text-gray-300' : 'border-gray-300 text-gray-600 hover:bg-gray-100'}`}><Minus size={16} /></button>
+                    <span className={`w-6 text-center font-bold ${cart[item.id]?.count > 0 ? THEME.primaryText : 'text-gray-400'}`}>{cart[item.id]?.count}</span>
+                    <button onClick={() => updateQuantity(item.id, 1)} disabled={cart[item.id]?.count >= 5} className={`w-8 h-8 flex items-center justify-center rounded-full ${THEME.secondary} text-white shadow-sm hover:opacity-90 active:scale-95`}><Plus size={16} /></button>
+                  </div>
+               </div>
+            </div>
+          );
+        })}
+      </div>
+      <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 p-4 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] safe-area-bottom">
+        <div className="flex justify-between items-center mb-3"><span className="text-gray-500 text-sm">小計金額 (Subtotal)</span><span className={`text-2xl font-bold ${THEME.primaryText}`}>{formatCurrency(calculateTotal())}</span></div>
+        <button onClick={handleNextStep} className={`w-full ${THEME.secondary} text-white font-bold py-3.5 rounded-lg text-lg shadow active:scale-[0.98] transition-transform flex items-center justify-center gap-2`}>下一步 (Next) <ChevronRight size={20} /></button>
+      </div>
+    </div>
+  );
+
+  if (step === 2) return (
+    <div className={`min-h-screen ${THEME.bgMain} ${THEME.textMain} pb-20`}>
+      <header className={`${THEME.bgCard} p-4 shadow-sm text-center border-b ${THEME.border}`}><h1 className="text-lg font-bold">填寫訂單資訊<br/><span className="text-sm font-normal text-gray-500">Order Details</span></h1></header>
+      <div className="p-6 space-y-6">
+        <div><label className="block text-sm font-bold text-gray-700 mb-2">房號 (Room No.) <span className="text-red-500">*</span></label><input type="text" placeholder="e.g., 101" value={info.roomNumber} onChange={(e) => setInfo({...info, roomNumber: e.target.value})} className="w-full bg-white border border-gray-300 rounded-lg p-4 text-lg focus:ring-2 focus:ring-[#1A4D2E] outline-none" /></div>
+        <div><label className="block text-sm font-bold text-gray-700 mb-2">免洗餐具 (Cutlery) <span className="text-red-500">*</span></label><div className="grid grid-cols-2 gap-4"><button onClick={() => setInfo({...info, cutlery: 'needed'})} className={`p-4 rounded-lg border font-medium ${info.cutlery === 'needed' ? 'bg-[#1A4D2E]/10 border-[#1A4D2E] text-[#1A4D2E]' : 'bg-white border-gray-200 text-gray-500'}`}>需要 (Yes)</button><button onClick={() => setInfo({...info, cutlery: 'not_needed'})} className={`p-4 rounded-lg border font-medium ${info.cutlery === 'not_needed' ? 'bg-[#1A4D2E]/10 border-[#1A4D2E] text-[#1A4D2E]' : 'bg-white border-gray-200 text-gray-500'}`}>不需要 (No)</button></div></div>
+        <div><label className="block text-sm font-bold text-gray-700 mb-2">備註 (Note)</label><textarea rows={3} placeholder="Optional..." value={info.note} onChange={(e) => setInfo({...info, note: e.target.value})} className="w-full bg-white border border-gray-300 rounded-lg p-3 outline-none focus:border-[#1A4D2E]" /></div>
+      </div>
+      <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 p-4 flex gap-3"><button onClick={() => setStep(1)} className="flex-1 bg-gray-100 text-gray-600 font-bold py-3 rounded-lg">上一頁 (Back)</button><button onClick={handleNextStep} className={`flex-[2] ${THEME.secondary} text-white font-bold py-3 rounded-lg`}>下一步 (Next)</button></div>
+    </div>
+  );
+
+  if (step === 3) return (
+    <div className={`min-h-screen ${THEME.bgMain} ${THEME.textMain} pb-20`}>
+      <header className={`${THEME.bgCard} p-4 shadow-sm text-center border-b ${THEME.border}`}><h1 className="text-lg font-bold">訂單確認<br/><span className="text-sm font-normal text-gray-500">Confirm Order</span></h1></header>
+      <div className="p-5">
+        <div className="bg-white rounded-xl p-6 shadow-sm border border-gray-200 space-y-4">
+          <h3 className="text-lg font-bold border-b border-gray-100 pb-2">商品明細 (Items)</h3>
+          {MENU_ITEMS.filter(item => cart[item.id]?.count > 0).map(item => {
+             const variantStr = cart[item.id]?.variant;
+             const variantPrice = getPriceFromVariant(variantStr);
+             const finalPrice = variantPrice !== null ? variantPrice : item.price;
+             return (
+              <div key={item.id} className="flex justify-between items-start text-sm">
+                <div className="flex-1 mr-2"><span className="font-medium whitespace-pre-line">{item.name}</span>{item.hasVariants && <span className="text-gray-500 text-xs ml-1 block">({variantStr})</span>}</div>
+                <div className="text-right whitespace-nowrap"><span className="text-gray-500 mr-2">x{cart[item.id].count}</span><span className="font-medium">{formatCurrency(finalPrice * cart[item.id].count)}</span></div>
+              </div>
+             );
+          })}
+          <div className="border-t border-gray-100 pt-3 flex justify-between items-center"><span className="font-bold text-gray-600">總金額 (Total)</span><span className={`text-2xl font-bold ${THEME.primaryText}`}>{formatCurrency(calculateTotal())}</span></div>
+        </div>
+        <div className="mt-4 bg-white rounded-xl p-4 shadow-sm border border-gray-200 text-sm space-y-2"><div className="flex justify-between"><span className="text-gray-500">房號 (Room)</span><span className="font-bold">{info.roomNumber}</span></div><div className="flex justify-between"><span className="text-gray-500">餐具 (Cutlery)</span><span>{info.cutlery === 'needed' ? '需要 (Yes)' : '不需要 (No)'}</span></div>{info.note && <div className="flex justify-between border-t border-gray-100 pt-2"><span className="text-gray-500">備註 (Note)</span><span>{info.note}</span></div>}</div>
+        <div className="mt-6 p-4 bg-[#1A4D2E]/5 rounded-lg border border-[#1A4D2E]/20 text-center">
+          <p className="text-[#1A4D2E] font-medium text-sm">請準備現金，送餐時收取<br/>Please prepare cash, pay upon delivery.</p>
+          <p className="text-red-600 font-medium text-xs mt-2 pt-2 border-t border-[#1A4D2E]/10">購買酒精類飲品送餐時請出示證件供查核<br/>Please present ID for age verification when purchasing alcoholic beverages.</p>
+        </div>
+      </div>
+      <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 p-4 flex gap-3"><button onClick={() => setStep(2)} className="flex-1 bg-gray-100 text-gray-600 font-bold py-3 rounded-lg">修改 (Edit)</button><button onClick={handleSubmitOrder} className={`flex-[2] ${THEME.secondary} text-white font-bold py-3 rounded-lg shadow`}>送出訂單 (Submit)</button></div>
+    </div>
+  );
+
+  if (step === 4) return (
+    <div className={`min-h-screen ${THEME.bgMain} flex flex-col items-center justify-center p-6 text-center`}>
+      <div className="w-20 h-20 rounded-full bg-green-100 flex items-center justify-center mb-6"><CheckCircle className="text-[#1A4D2E]" size={40} /></div>
+      <h2 className="text-2xl font-bold text-gray-800 mb-2">訂單已送出<br/><span className="text-base font-normal">Order Submitted</span></h2>
+      <p className="text-gray-500 mb-6">我們將儘速為您準備餐點。<br/>We will prepare your order shortly.</p>
+      <div className="bg-white p-6 rounded-xl w-full max-w-xs mb-8 shadow-sm border border-gray-200"><p className="text-gray-400 text-sm mb-1">應付金額 (Cash Due)</p><p className={`text-3xl font-bold ${THEME.primaryText}`}>{formatCurrency(lastOrderTotal)}</p></div>
+      <button onClick={onExitDemo} className="w-full max-w-xs bg-gray-200 text-gray-700 py-3 rounded-lg hover:bg-gray-300 font-bold mb-3">(測試用) 結束模擬</button>
+      <button onClick={resetOrder} className="w-full max-w-xs border border-gray-300 text-gray-600 py-3 rounded-lg hover:bg-gray-50">返回首頁 (Home)</button>
+    </div>
+  );
+};
+
+// 2. STAFF DASHBOARD
+const StaffDashboard = ({ onBack }) => {
+  const [orders, setOrders] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [filterStatus, setFilterStatus] = useState('all');
+  const [selectedOrder, setSelectedOrder] = useState(null);
+  const isFirstLoad = useRef(true);
+
+  useEffect(() => {
+    const q = query(collection(db, 'artifacts', appId, 'public', 'data', 'orders'), orderBy('createdAt', 'desc'));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const newOrders = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      if (!isFirstLoad.current) {
+         const hasNewIncoming = snapshot.docChanges().some(change => change.type === 'added' && change.doc.data().status === 'new');
+         if (hasNewIncoming) playNotificationSound();
+      } else { isFirstLoad.current = false; }
+      setOrders(newOrders);
+      setLoading(false);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const updateStatus = async (orderId, newStatus) => {
+    await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'orders', orderId), { status: newStatus });
+    if (selectedOrder?.id === orderId) setSelectedOrder(prev => ({...prev, status: newStatus}));
+  };
+
+  const filteredOrders = useMemo(() => orders.filter(o => filterStatus === 'all' || o.status === filterStatus), [orders, filterStatus]);
+
+  const OrderDetailContent = ({ order }) => (
+    <div className="h-full flex flex-col">
+       <div className="flex justify-between items-start border-b border-gray-100 pb-4 mb-4">
+        <div>
+          <h2 className="text-2xl font-bold text-gray-800">房號 {order.roomNumber}</h2>
+          <div className="flex gap-2 items-center mt-1"><Clock size={14} className="text-gray-400" /><p className="text-sm text-gray-500">{order.createdAt?.seconds ? new Date(order.createdAt.seconds * 1000).toLocaleString([], {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'}) : 'Unknown'}</p></div>
+          <p className="text-xs text-gray-400 font-mono mt-1">#{order.id.slice(-6).toUpperCase()}</p>
+        </div>
+        <span className={`px-3 py-1 rounded-full text-sm font-medium ${getStatusColor(order.status)}`}>{getStatusLabel(order.status)}</span>
+      </div>
+      <div className="space-y-3 mb-6 flex-1 overflow-y-auto">
+        {order.items.map((item, idx) => (
+          <div key={idx} className="flex justify-between items-center py-2 border-b border-gray-50 last:border-0">
+            <div>
+              <p className="font-medium text-gray-800">{(item.name || '').split('\n')[0]}</p>
+              {item.variant && <p className="text-xs text-gray-500">{item.variant}</p>}
+            </div>
+            <div className="text-right"><span className="text-gray-500 mr-4">x{item.count}</span><span className="font-medium">{formatCurrency(item.subtotal)}</span></div>
+          </div>
+        ))}
+      </div>
+      <div className="flex justify-end items-center gap-4 pt-4 border-t border-gray-100"><span className="text-gray-500">總金額</span><span className="text-3xl font-bold text-[#1A4D2E]">{formatCurrency(order.totalAmount)}</span></div>
+      <div className="bg-yellow-50 p-4 rounded-lg mt-6 text-sm text-yellow-800 mb-6"><p><strong>備註：</strong>{order.note || '無'}</p><p><strong>餐具：</strong>{order.cutlery === 'needed' ? '需要' : '不需要'}</p></div>
+      <div className="flex gap-3 mt-auto">
+          {order.status === 'new' && <button onClick={() => updateStatus(order.id, 'processing')} className="flex-1 bg-blue-600 text-white py-3 rounded-lg font-bold">開始製作</button>}
+          {order.status === 'processing' && <button onClick={() => updateStatus(order.id, 'delivered')} className="flex-1 bg-green-600 text-white py-3 rounded-lg font-bold">完成送達</button>}
+          {order.status !== 'cancelled' && order.status !== 'delivered' && <button onClick={() => confirm('取消?') && updateStatus(order.id, 'cancelled')} className="px-6 border border-red-200 text-red-600 rounded-lg">取消</button>}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-gray-50 flex flex-col h-screen overflow-hidden">
+      <header className="bg-white border-b border-gray-200 p-4 flex justify-between items-center shadow-sm z-10">
+        <div className="flex items-center gap-3"><button onClick={onBack} className="p-2 hover:bg-gray-100 rounded-full"><Home size={20} className="text-gray-600"/></button><h1 className="font-bold text-lg text-gray-800">櫃檯接單系統</h1></div>
+        <div className="flex gap-2 overflow-x-auto">{['all', 'new', 'processing', 'delivered'].map(s => (<button key={s} onClick={() => setFilterStatus(s)} className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap ${filterStatus === s ? 'bg-[#1A4D2E] text-white' : 'bg-gray-100 text-gray-600'}`}>{s === 'all' ? '全部' : getStatusLabel(s)}</button>))}</div>
+      </header>
+      <div className="flex flex-1 overflow-hidden relative">
+        <div className="w-full md:w-1/3 lg:w-1/4 border-r border-gray-200 bg-white overflow-y-auto">
+          {loading ? <p className="p-4 text-center text-gray-500">載入中...</p> : filteredOrders.map(order => (
+            <div key={order.id} onClick={() => setSelectedOrder(order)} className={`p-4 border-b border-gray-100 cursor-pointer hover:bg-gray-50 ${selectedOrder?.id === order.id ? 'bg-green-50' : ''}`}>
+              <div className="flex justify-between mb-1"><span className="font-bold text-gray-800">房號 {order.roomNumber}</span><span className="text-xs text-gray-400">{order.createdAt?.seconds ? new Date(order.createdAt.seconds * 1000).toLocaleString([], {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'}) : ''}</span></div>
+              <div className="flex justify-between items-center mt-2"><span className={`text-xs px-2 py-0.5 rounded ${getStatusColor(order.status)}`}>{getStatusLabel(order.status)}</span><span className="font-bold text-[#1A4D2E]">{formatCurrency(order.totalAmount)}</span></div>
+            </div>
+          ))}
+        </div>
+        <div className="flex-1 bg-gray-50 p-6 overflow-y-auto hidden md:block">{selectedOrder ? (<div className="bg-white rounded-xl shadow-sm border border-gray-200 max-w-2xl mx-auto p-6 h-full"><OrderDetailContent order={selectedOrder} /></div>) : <div className="h-full flex items-center justify-center text-gray-400">請選擇訂單</div>}</div>
+        {selectedOrder && (<div className="md:hidden fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-4 sm:p-0"><div className="bg-white w-full h-[85vh] sm:h-auto sm:max-w-lg rounded-t-xl sm:rounded-xl shadow-2xl flex flex-col relative overflow-hidden animate-in slide-in-from-bottom duration-300"><button onClick={() => setSelectedOrder(null)} className="absolute top-4 right-4 p-2 bg-gray-100 rounded-full hover:bg-gray-200 z-10"><X size={20} /></button><div className="p-6 h-full overflow-y-auto"><OrderDetailContent order={selectedOrder} /></div></div></div>)}
+      </div>
+    </div>
+  );
+};
+
+// 3. ADMIN STATS & 4. CHANGE PASSWORD MODAL
+const ChangePasswordModal = ({ onClose }) => {
+  const [oldPwd, setOldPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+  const [msg, setMsg] = useState('');
+
+  const handleChange = async (e) => {
+    e.preventDefault();
+    if (newPwd !== confirmPwd) return setMsg('確認密碼不符');
+    
+    try {
+      const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'config');
+      const snap = await getDoc(docRef);
+      const current = snap.exists() ? snap.data().adminPassword : '8888';
+      
+      if (oldPwd !== current) return setMsg('舊密碼錯誤');
+      
+      await setDoc(docRef, { adminPassword: newPwd }, { merge: true });
+      alert('密碼修改成功');
+      onClose();
+    } catch (err) {
+      console.error(err);
+      setMsg('更新失敗');
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-xl p-6 w-full max-w-sm shadow-xl">
+        <h3 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2"><KeyRound size={20}/> 修改管理密碼</h3>
+        <form onSubmit={handleChange} className="space-y-4">
+          <input type="password" placeholder="舊密碼" value={oldPwd} onChange={e=>setOldPwd(e.target.value)} className="w-full border rounded p-2" required />
+          <input type="password" placeholder="新密碼" value={newPwd} onChange={e=>setNewPwd(e.target.value)} className="w-full border rounded p-2" required />
+          <input type="password" placeholder="確認新密碼" value={confirmPwd} onChange={e=>setConfirmPwd(e.target.value)} className="w-full border rounded p-2" required />
+          {msg && <p className="text-red-500 text-sm">{msg}</p>}
+          <div className="flex gap-2 pt-2">
+            <button type="button" onClick={onClose} className="flex-1 bg-gray-200 text-gray-700 py-2 rounded">取消</button>
+            <button type="submit" className="flex-1 bg-[#1A4D2E] text-white py-2 rounded">確認修改</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+const AdminStats = ({ onBack }) => {
+  const [range, setRange] = useState('month');
+  const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [stats, setStats] = useState({ totalSales: 0, items: {}, variants: {}, dailyStats: {} });
+  const [showPwdModal, setShowPwdModal] = useState(false);
+  
+  useEffect(() => {
+    const q = query(collection(db, 'artifacts', appId, 'public', 'data', 'orders'));
+    const unsubscribe = onSnapshot(q, (snap) => {
+      const orders = snap.docs.map(d => d.data()).filter(o => o.status !== 'cancelled');
+      const now = new Date();
+      let total = 0; const itemStats = {}; const flavorStats = { 'B': {}, 'D': {}, 'E': {} }; const dailyStats = {};
+
+      orders.filter(o => {
+        if (!o.createdAt) return false;
+        const d = new Date(o.createdAt.seconds * 1000);
+        if (range === 'day') return d.toDateString() === now.toDateString();
+        if (range === 'month') { const [selYear, selMonth] = selectedMonth.split('-'); return d.getFullYear() === parseInt(selYear) && d.getMonth() + 1 === parseInt(selMonth); }
+        if (range === 'quarter') return Math.floor((d.getMonth() + 3) / 3) === Math.floor((now.getMonth() + 3) / 3) && d.getFullYear() === now.getFullYear();
+        return false;
+      }).forEach(order => {
+        total += order.totalAmount;
+        const d = new Date(order.createdAt.seconds * 1000); const dateKey = `${d.getMonth() + 1}/${d.getDate()}`;
+        if (!dailyStats[dateKey]) dailyStats[dateKey] = { count: 0, revenue: 0 }; dailyStats[dateKey].count += 1; dailyStats[dateKey].revenue += order.totalAmount;
+        order.items.forEach(item => {
+          const safeItemName = item.name || 'Unknown Item';
+          if (!itemStats[item.id]) itemStats[item.id] = { name: safeItemName, count: 0, revenue: 0 }; 
+          itemStats[item.id].count += item.count; itemStats[item.id].revenue += item.subtotal;
+          if (['B', 'D', 'E'].includes(item.id) && item.variant) {
+             const vName = item.variant.split(' (')[0]; 
+             if (!flavorStats[item.id][vName]) flavorStats[item.id][vName] = 0; flavorStats[item.id][vName] += item.count;
+          }
+        });
+      });
+      setStats({ totalSales: total, items: itemStats, variants: flavorStats, dailyStats });
+    });
+    return () => unsubscribe();
+  }, [range, selectedMonth]);
+
+  const maxCount = Math.max(...Object.values(stats.items).map(i => i.count), 1);
+
+  return (
+    <div className="min-h-screen bg-gray-50 p-6 md:p-10 relative">
+      {showPwdModal && <ChangePasswordModal onClose={() => setShowPwdModal(false)} />}
+      
+      <header className="mb-8 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="flex items-center gap-4">
+           <button onClick={onBack} className="p-2 bg-white border border-gray-200 rounded-lg hover:bg-gray-100"><Home size={20} className="text-gray-600"/></button>
+           <h1 className="text-2xl font-bold text-[#1A4D2E]">營運統計報表</h1>
+        </div>
+        <div className="flex gap-3">
+           <button onClick={() => setShowPwdModal(true)} className="px-3 py-2 bg-white border border-gray-300 rounded text-sm text-gray-600 hover:text-[#1A4D2E] flex items-center gap-1"><KeyRound size={16}/> 修改密碼</button>
+           <div className="flex items-center gap-3 bg-white p-1 rounded-lg border border-gray-200">{['day', 'month', 'quarter'].map(r => (<button key={r} onClick={() => setRange(r)} className={`px-4 py-2 rounded-md text-sm font-medium ${range === r ? 'bg-[#1A4D2E] text-white' : 'text-gray-600 hover:bg-gray-100'}`}>{r === 'day' ? '今日' : r === 'month' ? '月報' : '本季'}</button>))}</div>
+        </div>
+      </header>
+      {range === 'month' && (<div className="mb-6 flex items-center justify-end"><label className="mr-2 text-sm font-bold text-gray-600">選擇月份：</label><input type="month" value={selectedMonth} onChange={(e) => setSelectedMonth(e.target.value)} className="border border-gray-300 rounded px-3 py-2 text-gray-700 focus:border-[#1A4D2E] outline-none" /></div>)}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 border-l-4 border-l-[#D4AF37]"><h3 className="text-gray-500 text-sm font-bold uppercase">總銷售額</h3><div className="text-4xl font-bold text-gray-800 mt-2">{formatCurrency(stats.totalSales)}</div><p className="text-xs text-gray-400 mt-2">{range === 'month' ? `統計月份: ${selectedMonth}` : range === 'day' ? '今日即時' : '本季累積'}</p></div>
+        <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 border-l-4 border-l-[#1A4D2E]"><h3 className="text-gray-500 text-sm font-bold uppercase">熱銷品項</h3><div className="text-xl font-bold text-gray-800 mt-2 truncate">{Object.keys(stats.items).length > 0 ? Object.values(stats.items).sort((a,b) => b.count - a.count)[0].name.split('\n')[0] : '無資料'}</div></div>
+        <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 md:col-span-3"><h3 className="text-gray-800 font-bold mb-6">銷售量統計圖</h3><div className="space-y-4">{Object.values(stats.items).length > 0 ? Object.values(stats.items).sort((a,b) => b.count - a.count).map((item, idx) => (<div key={idx} className="flex items-center gap-4"><div className="w-24 sm:w-32 text-xs sm:text-sm text-gray-600 font-medium truncate text-right">{item.name.split('\n')[0]}</div><div className="flex-1 h-6 bg-gray-100 rounded-full overflow-hidden flex items-center"><div className="h-full bg-[#1A4D2E] rounded-full transition-all duration-500 ease-out flex items-center justify-end px-2" style={{ width: `${(item.count / maxCount) * 100}%`, minWidth: '2rem' }}><span className="text-xs text-white font-bold">{item.count}</span></div></div></div>)) : <p className="text-gray-400 text-center py-4">尚無銷售資料</p>}</div></div>
+        {range === 'month' && (<div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 md:col-span-3"><h3 className="text-gray-800 font-bold mb-4 flex items-center gap-2"><Calendar size={20} className="text-[#D4AF37]" />每日銷售明細 ({selectedMonth})</h3><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-gray-50 text-gray-500"><tr><th className="p-3">日期</th><th className="p-3 text-right">訂單數</th><th className="p-3 text-right">當日營收</th></tr></thead><tbody>{Object.keys(stats.dailyStats).length > 0 ? Object.keys(stats.dailyStats).sort((a,b) => { const [mA, dA] = a.split('/').map(Number); const [mB, dB] = b.split('/').map(Number); return mA - mB || dA - dB; }).map((date, i) => (<tr key={i} className="border-b border-gray-50 last:border-0 hover:bg-gray-50"><td className="p-3 font-medium text-gray-800">{date}</td><td className="p-3 text-right">{stats.dailyStats[date].count}</td><td className="p-3 text-right font-mono font-bold text-[#1A4D2E]">{formatCurrency(stats.dailyStats[date].revenue)}</td></tr>)) : (<tr><td colSpan={3} className="p-6 text-center text-gray-400">本月尚無銷售資料</td></tr>)}</tbody></table></div></div>)}
+        <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 md:col-span-3"><h3 className="text-gray-800 font-bold mb-4">品項銷售明細</h3><table className="w-full text-left text-sm"><thead className="bg-gray-50 text-gray-500"><tr><th className="p-3">品項</th><th className="p-3 text-right">數量</th><th className="p-3 text-right">金額</th></tr></thead><tbody>{Object.values(stats.items).map((item, i) => (<tr key={i} className="border-b border-gray-50 last:border-0"><td className="p-3 font-medium">{item.name.split('\n')[0]}</td><td className="p-3 text-right">{item.count}</td><td className="p-3 text-right">{formatCurrency(item.revenue)}</td></tr>))}</tbody></table></div>
+        <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 md:col-span-3"><h3 className="text-gray-800 font-bold mb-4">口味統計</h3><div className="grid grid-cols-1 md:grid-cols-3 gap-6">{['B','D','E'].map(id => (<div key={id}><h4 className="text-sm font-bold text-gray-500 mb-2">{id === 'B' ? 'B 組合' : id === 'D' ? '單點杯麵' : '微醉系列'}</h4>{Object.entries(stats.variants[id] || {}).map(([v,c]) => <div key={v} className="flex justify-between text-sm py-1 border-b border-gray-100"><span>{v}</span><span>{c}</span></div>)}</div>))}</div></div>
+      </div>
+    </div>
+  );
+};
+
+// 5. ADMIN LOGIN
+const AdminLogin = ({ onLogin, onCancel }) => {
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    try {
+      const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'config');
+      const snap = await getDoc(docRef);
+      // Default password is '8888' if not set
+      const correctPwd = snap.exists() ? (snap.data().adminPassword || '8888') : '8888';
+      
+      // If doc doesn't exist, create it with default
+      if (!snap.exists()) {
+        await setDoc(docRef, { adminPassword: '8888' });
+      }
+
+      if (password === correctPwd) {
+        onLogin();
+      } else {
+        setError('密碼錯誤');
+      }
+    } catch (err) {
+      console.error(err);
+      setError('系統錯誤，請稍後再試');
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6"><div className="bg-white rounded-xl p-8 w-full max-w-sm shadow-xl border border-gray-100"><div className="flex justify-center mb-6"><div className="p-4 bg-green-50 rounded-full"><Lock className="w-8 h-8 text-[#1A4D2E]" /></div></div><h2 className="text-2xl font-bold text-center text-gray-800 mb-2">管理員登入</h2><form onSubmit={handleLogin}><input type="password" value={password} onChange={(e) => {setPassword(e.target.value); setError('');}} placeholder="輸入密碼 (預設 8888)" className="w-full border border-gray-300 rounded-lg p-3 mb-2 outline-none focus:border-[#1A4D2E]" autoFocus />{error && <p className="text-red-500 text-sm mb-2">{error}</p>}<button type="submit" className="w-full bg-[#1A4D2E] text-white font-bold py-3 rounded-lg hover:opacity-90">登入</button><button type="button" onClick={onCancel} className="w-full text-gray-400 mt-4 text-sm">取消</button></form></div></div>
+  );
+};
+
+const QrCodePage = ({ onScan, onBack }) => (
+  <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center p-6 relative"><button onClick={onBack} className="absolute top-6 left-6 text-white/50 hover:text-white"><Home /></button><div className="bg-white p-8 rounded-2xl shadow-2xl text-center max-w-sm w-full animate-in fade-in zoom-in duration-500"><h1 className="text-2xl font-bold text-[#1A4D2E] mb-2">客房點餐服務 (Room Service)</h1><p className="text-gray-500 text-sm mb-6">掃描下方條碼開始點餐<br/><span className="text-xs">Scan QR code to order</span></p><button onClick={onScan} className="group relative w-64 h-64 mx-auto bg-gray-100 rounded-xl overflow-hidden border-4 border-[#1A4D2E] flex items-center justify-center cursor-pointer hover:border-[#D4AF37] transition-colors" title="點擊此處模擬掃描 QR Code"><QrCode size={160} className="text-gray-800 group-hover:scale-110 transition-transform duration-300" /><div className="absolute inset-0 bg-black/0 group-hover:bg-black/5 flex items-center justify-center transition-colors"><span className="opacity-0 group-hover:opacity-100 bg-white/90 px-4 py-2 rounded-full font-bold text-[#1A4D2E] shadow-lg transform translate-y-4 group-hover:translate-y-0 transition-all">模擬掃碼進入 (Simulate Scan)</span></div></button><p className="mt-6 text-xs text-gray-400">此頁面顯示於客房電視或立牌<br/>(點擊上方 QR Code 即可進入點餐畫面)</p></div></div>
+);
+
+const Portal = ({ onNavigate }) => (
+  <div className="min-h-screen bg-gray-100 flex items-center justify-center p-6"><div className="max-w-4xl w-full grid grid-cols-1 md:grid-cols-2 gap-6"><div className="md:col-span-2 text-center mb-8"><h1 className="text-3xl font-bold text-[#1A4D2E] mb-2">旅館內部管理系統</h1><p className="text-gray-500">請選擇操作項目</p></div><button onClick={() => onNavigate('staff')} className="bg-white p-8 rounded-2xl shadow-md border border-gray-200 hover:shadow-xl hover:border-[#1A4D2E] transition-all flex flex-col items-center gap-4 group"><div className="p-6 bg-blue-50 rounded-full group-hover:bg-[#1A4D2E] transition-colors"><UtensilsCrossed size={48} className="text-blue-600 group-hover:text-white transition-colors" /></div><div className="text-center"><h2 className="text-xl font-bold text-gray-800 mb-1">櫃檯接單系統</h2><p className="text-gray-400 text-sm">查看訂單、製作管理</p></div></button><button onClick={() => onNavigate('admin')} className="bg-white p-8 rounded-2xl shadow-md border border-gray-200 hover:shadow-xl hover:border-[#1A4D2E] transition-all flex flex-col items-center gap-4 group"><div className="p-6 bg-purple-50 rounded-full group-hover:bg-[#1A4D2E] transition-colors"><LayoutDashboard size={48} className="text-purple-600 group-hover:text-white transition-colors" /></div><div className="text-center"><h2 className="text-xl font-bold text-gray-800 mb-1">營運統計報表</h2><p className="text-gray-400 text-sm">銷售分析、熱銷排行</p></div></button><div className="md:col-span-2 mt-4 flex justify-center"><button onClick={() => onNavigate('qr')} className="flex items-center gap-2 text-gray-500 hover:text-[#1A4D2E] px-6 py-3 rounded-lg hover:bg-white transition-colors"><QrCode size={20} /><span>顯示客房 QR Code (模擬房客端)</span></button></div></div></div>
+);
+
+// --- Main App Component ---
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [view, setView] = useState('portal');
+  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(false);
+
+  useEffect(() => {
+    const initAuth = async () => {
+      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) { await signInWithCustomToken(auth, __initial_auth_token); } 
+      else { await signInAnonymously(auth); }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, setUser);
+    return () => unsubscribe();
+  }, []);
+
+  if (!user) return <div className="flex h-screen items-center justify-center bg-gray-50 text-[#1A4D2E]">系統啟動中...</div>;
+
+  return (
+    <div className="font-sans text-gray-900">
+      {view === 'portal' && <Portal onNavigate={(target) => { if (target === 'admin' && !isAdminAuthenticated) setView('adminLogin'); else setView(target); }} />}
+      {view === 'qr' && <QrCodePage onScan={() => setView('guest')} onBack={() => setView('portal')} />}
+      {view === 'guest' && <GuestView userId={user.uid} onExitDemo={() => setView('portal')} />}
+      {view === 'staff' && <StaffDashboard onBack={() => setView('portal')} />}
+      {view === 'adminLogin' && <AdminLogin onLogin={() => { setIsAdminAuthenticated(true); setView('admin'); }} onCancel={() => setView('portal')} />}
+      {view === 'admin' && <AdminStats onBack={() => setView('portal')} />}
+    </div>
+  );
+}
